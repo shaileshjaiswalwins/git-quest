@@ -188,7 +188,7 @@ export function RepoGraph({ refreshKey }: RepoGraphProps) {
                             stroke="var(--border)"
                             strokeWidth={2}
                             initial={{ opacity: 0 }}
-                            animate={{ opacity: 1, d }}
+                            animate={{ opacity: 1 }}
                             exit={{ opacity: 0 }}
                             transition={SPRING}
                           />
