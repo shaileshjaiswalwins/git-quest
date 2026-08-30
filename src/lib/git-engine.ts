@@ -12,11 +12,25 @@ export function getFs() {
   return fs
 }
 
-export async function resetRepo() {
+// Serializes resetRepo calls — React 18 StrictMode double-invokes effects in
+// dev, and two concurrent rmrf+mkdir passes race on the same IndexedDB-backed
+// directory (EEXIST). Chaining onto the previous call's promise avoids that.
+let resetChain: Promise<void> = Promise.resolve()
+
+export function resetRepo(): Promise<void> {
+  resetChain = resetChain.then(doResetRepo)
+  return resetChain
+}
+
+async function doResetRepo() {
   const fsInstance = getFs()
   const pfs = fsInstance.promises
   await rmrf(pfs, REPO_DIR)
-  await pfs.mkdir(REPO_DIR)
+  try {
+    await pfs.mkdir(REPO_DIR)
+  } catch (err) {
+    if (!(err instanceof Error) || !err.message.includes('EEXIST')) throw err
+  }
   await git.init({ fs: fsInstance, dir: REPO_DIR, defaultBranch: 'main' })
 }
 
@@ -60,6 +74,17 @@ export async function listBranches() {
 export async function statusMatrix() {
   const fsInstance = getFs()
   return git.statusMatrix({ fs: fsInstance, dir: REPO_DIR })
+}
+
+/** Reads a file's current working-directory contents, or null if it doesn't exist. */
+export async function readWorkdirFile(path: string): Promise<string | null> {
+  const fsInstance = getFs()
+  try {
+    const content = await fsInstance.promises.readFile(`${REPO_DIR}/${path}`, 'utf8')
+    return content as string
+  } catch {
+    return null
+  }
 }
 
 export { git }
