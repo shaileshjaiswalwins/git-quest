@@ -209,10 +209,10 @@ export function RepoGraph({ refreshKey }: RepoGraphProps) {
                       return (
                         <motion.g
                           key={c.oid}
-                          initial={{ opacity: 0, scale: 0.4, x: cx, y: cy }}
-                          animate={{ opacity: 1, scale: 1, x: cx, y: cy }}
+                          initial={{ opacity: 0, scale: 0, x: cx, y: cy }}
+                          animate={{ opacity: 1, scale: [0, 1.15, 1], x: cx, y: cy }}
                           exit={{ opacity: 0, scale: 0.4 }}
-                          transition={SPRING}
+                          transition={{ ...SPRING, scale: { duration: 0.45, times: [0, 0.6, 1] } }}
                         >
                           <Tooltip>
                             <TooltipTrigger asChild>

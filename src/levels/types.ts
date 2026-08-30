@@ -9,6 +9,9 @@ export interface LevelContext {
   runGitCommand: typeof runGitCommand
 }
 
+/** A 3-tier hint progression: soft nudge, near-answer, literal command. */
+export type HintTiers = [string, string, string]
+
 export interface Level {
   /** Stable slug, used as a routing key and progress-save key. */
   id: string
@@ -19,8 +22,16 @@ export interface Level {
   title: string
   /** 1-3 sentences of flavor text. Concrete and specific, no filler. */
   story: string
-  /** A nudge toward the solution, shown if the player asks for it. */
-  hint: string
+  /** Progressive hints shown if the player asks: [nudge, near-answer, literal command]. */
+  hints: HintTiers
+  /** Short "Metaphor → git command" tag line shown under the objective title. */
+  metaphorLabel?: string
+  /** Par command count for a clean 3-star solve (commands issued since setup()). */
+  parMoves?: number
+  /** First-time-only milestone name (e.g. "first-branch") for a distinct celebration. */
+  milestone?: string
+  /** Level-1-only literal scaffold: a command to suggest typing, click-to-fill. */
+  firstCommandSuggestion?: string
   /** Seeds the repo into the level's starting state. */
   setup: (ctx: LevelContext) => Promise<void>
   /** Inspects live repo state to decide whether the player solved the level. */

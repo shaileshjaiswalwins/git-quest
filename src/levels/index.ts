@@ -18,8 +18,15 @@ export const LEVELS: Level[] = [
     order: 1,
     title: 'First Commit',
     story:
-      "There's a file sitting in your working directory called quest.md, and git doesn't know about it yet. Get it into history.",
-    hint: 'git add quest.md, then git commit -m "some message"',
+      "There's a file sitting in your working directory called quest.md, and git doesn't know about it yet. Create your first save point so it's safely part of your quest log's history.",
+    metaphorLabel: 'Save point → git commit',
+    hints: [
+      "A commit happens in two steps: first you tell git which changes to include, then you save them.",
+      "Stage the file with git add, then create the save point with git commit and a short message.",
+      'git add quest.md, then git commit -m "some message"',
+    ],
+    parMoves: 2,
+    firstCommandSuggestion: 'git add quest.md',
     async setup() {
       await resetRepo()
       await writeFile('quest.md', '# The Quest\n\nA new adventure begins.\n')
@@ -41,8 +48,14 @@ export const LEVELS: Level[] = [
     order: 2,
     title: 'Second Commit',
     story:
-      'quest.md already has one commit behind it. Someone (you, five minutes from now) edited the file — the change is sitting in your working directory. Commit it too, then run git log and watch history grow by one.',
-    hint: 'Edit isn\'t enough on its own — git add the file again, then git commit. Each commit is a snapshot, not a diff.',
+      'quest.md already has one save point behind it. Someone (you, five minutes from now) edited the file — the change is sitting in your working directory, unsaved. Create a second save point, then run git log and watch history grow by one.',
+    metaphorLabel: 'Save point → git commit',
+    hints: [
+      'A save point only captures what you explicitly hand it — editing a file alone changes nothing in history yet.',
+      "Stage the edited file again with git add, then commit again. Each commit is a full snapshot, not a diff.",
+      'git add quest.md, then git commit -m "some message", then git log to confirm',
+    ],
+    parMoves: 2,
     async setup() {
       await resetRepo()
       await writeFile('quest.md', '# The Quest\n\nA new adventure begins.\n')
@@ -70,8 +83,15 @@ export const LEVELS: Level[] = [
     order: 3,
     title: 'Branching',
     story:
-      "You want to try something risky with the sword mechanic without wrecking main. Make a branch called sword-upgrade, move onto it, and commit a change there. Main won't see it until you say so.",
-    hint: 'git checkout -b sword-upgrade creates the branch and switches to it in one shot. Then edit, add, commit as usual.',
+      "You want to try something risky with the sword mechanic without wrecking main. Open a parallel timeline called sword-upgrade, move onto it, and save a change there. Main won't see any of it until you say so.",
+    metaphorLabel: 'Parallel timeline → git branch',
+    milestone: 'first-branch',
+    hints: [
+      'You need a brand new timeline to work in, separate from main, and you need to be standing on it.',
+      'One command both creates the timeline and switches you onto it in a single shot.',
+      'git checkout -b sword-upgrade, then edit sword.md, git add sword.md, git commit -m "message"',
+    ],
+    parMoves: 4,
     async setup() {
       await resetRepo()
       await writeFile('sword.md', '# Sword\n\nDamage: 5\n')
@@ -95,8 +115,15 @@ export const LEVELS: Level[] = [
     order: 4,
     title: 'Merging',
     story:
-      "The sword-upgrade branch turned out fine — damage is now 12 and nobody died. Time to bring it back into main so the rest of the game can see it.",
-    hint: 'Switch back with git checkout main, then git merge sword-upgrade.',
+      "The sword-upgrade timeline turned out fine — damage is now 12 and nobody died. Time to bring it back into main so the rest of the game can see it — let the two timelines rejoin.",
+    metaphorLabel: 'Timelines rejoining → git merge',
+    milestone: 'first-merge',
+    hints: [
+      'You need to be standing on the timeline that should receive the changes before you bring the other one in.',
+      'Switch to main first, then pull sword-upgrade into it.',
+      'git checkout main, then git merge sword-upgrade',
+    ],
+    parMoves: 2,
     async setup() {
       await resetRepo()
       await writeFile('sword.md', '# Sword\n\nDamage: 5\n')
@@ -125,8 +152,14 @@ export const LEVELS: Level[] = [
     order: 5,
     title: 'Detached HEAD',
     story:
-      "Something's wrong with the sword three commits back and you need to look at it directly. Check out that old commit by its hash — you're not on a branch anymore, just floating at that point in history. Then find your way back to main.",
-    hint: "git log to find the hash, git checkout <hash> to go there, git checkout main to come back. If you commit while detached, that work has no branch holding onto it.",
+      "Something's wrong with the sword three save points back and you need to look at it directly. Travel to that old commit by its hash — you'll be unmoored in time, no timeline holding your spot. Then find your way back to main.",
+    metaphorLabel: 'Unmoored in time → detached HEAD',
+    hints: [
+      'You’ll need the exact save point to jump to first — something lists every commit with its hash.',
+      'git log shows the hashes; git checkout <hash> jumps you there directly, off any timeline.',
+      'git log to find the hash, git checkout <hash> to go there, git checkout main to come back',
+    ],
+    parMoves: 2,
     async setup() {
       await resetRepo()
       await writeFile('sword.md', '# Sword\n\nDamage: 5\n')
@@ -151,8 +184,15 @@ export const LEVELS: Level[] = [
     order: 6,
     title: 'Two Cooks',
     story:
-      "You renamed the sword's damage line on main while a teammate, on their own branch, added a note about its weight to the same file. Neither of you touched the other's line — but git still has to weave both changes together. Merge shield-notes into main and see the file carry both edits at once.",
-    hint: 'git checkout main, then git merge shield-notes. Open sword.md after — both lines should be there.',
+      "You renamed the sword's damage line on main while a teammate, on their own timeline, added a note about its weight to the same file. Neither of you touched the other's line — but git still has to weave both changes together. Merge shield-notes into main and see the file carry both edits at once.",
+    metaphorLabel: 'Timelines rejoining → git merge',
+    milestone: 'first-conflict',
+    hints: [
+      'Same move as any merge: be on the timeline that should receive the change, then bring the other one in.',
+      'git checkout main, then git merge shield-notes.',
+      'git checkout main, then git merge shield-notes — open sword.md after, both lines should be there',
+    ],
+    parMoves: 2,
     async setup() {
       await resetRepo()
       await writeFile('sword.md', '# Sword\n\nDamage: 5\nWeight: unknown\n')

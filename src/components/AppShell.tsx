@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { LevelSidebar, type LevelSummary } from '@/components/LevelSidebar'
 import { ObjectivePanel, type ObjectivePanelProps } from '@/components/ObjectivePanel'
 import { cn } from '@/lib/utils'
+import type { LevelCompletions } from '@/lib/progress'
 
 const THEME_KEY = 'git-quest-theme'
 
@@ -46,7 +47,7 @@ function useThemeToggle() {
 export interface AppShellProps {
   levels: LevelSummary[]
   currentLevelId: string
-  completedIds: string[]
+  completions: LevelCompletions
   onSelectLevel: (id: string) => void
   objective: ObjectivePanelProps
   children: ReactNode
@@ -56,7 +57,7 @@ export interface AppShellProps {
 export function AppShell({
   levels,
   currentLevelId,
-  completedIds,
+  completions,
   onSelectLevel,
   objective,
   children,
@@ -77,7 +78,7 @@ export function AppShell({
         <LevelSidebar
           levels={levels}
           currentLevelId={currentLevelId}
-          completedIds={completedIds}
+          completions={completions}
           onSelect={handleSelect}
         />
       </aside>
@@ -112,7 +113,7 @@ export function AppShell({
               <LevelSidebar
                 levels={levels}
                 currentLevelId={currentLevelId}
-                completedIds={completedIds}
+                completions={completions}
                 onSelect={handleSelect}
               />
             </motion.div>
