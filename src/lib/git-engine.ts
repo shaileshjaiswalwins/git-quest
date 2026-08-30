@@ -1,5 +1,7 @@
 import LightningFS from '@isomorphic-git/lightning-fs'
 import git from 'isomorphic-git'
+import { REMOTE_DIR, CLONES_DIR, resetRemotes } from './git-remote'
+import { resetLocalRemotes } from './git-commands'
 
 export const REPO_DIR = '/repo'
 
@@ -26,12 +28,19 @@ async function doResetRepo() {
   const fsInstance = getFs()
   const pfs = fsInstance.promises
   await rmrf(pfs, REPO_DIR)
+  // Also wipe the simulated-remote and clone directory trees, and their in-memory
+  // bookkeeping, so a level replay (or moving to a different level) can't see
+  // remotes/reflog/mid-merge state left behind by a previous level's setup().
+  await rmrf(pfs, REMOTE_DIR)
+  await rmrf(pfs, CLONES_DIR)
   try {
     await pfs.mkdir(REPO_DIR)
   } catch (err) {
     if (!(err instanceof Error) || !err.message.includes('EEXIST')) throw err
   }
   await git.init({ fs: fsInstance, dir: REPO_DIR, defaultBranch: 'main' })
+  resetRemotes()
+  resetLocalRemotes()
 }
 
 async function rmrf(pfs: LightningFS['promises'], target: string) {

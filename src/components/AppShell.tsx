@@ -52,6 +52,8 @@ export interface AppShellProps {
   objective: ObjectivePanelProps
   children: ReactNode
   className?: string
+  /** Extra controls rendered in the header, left of the theme toggle (e.g. sound mute, recap). */
+  headerExtra?: ReactNode
 }
 
 export function AppShell({
@@ -62,6 +64,7 @@ export function AppShell({
   objective,
   children,
   className,
+  headerExtra,
 }: AppShellProps) {
   const { isDark, toggle } = useThemeToggle()
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -135,16 +138,19 @@ export function AppShell({
             </Button>
             <span className="text-sm font-semibold tracking-tight">Git Quest</span>
           </div>
-          <motion.div whileTap={{ scale: 0.97 }} transition={{ type: 'spring', stiffness: 500, damping: 30 }}>
-            <Button
-              variant="outline"
-              size="icon-sm"
-              onClick={toggle}
-              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-            >
-              {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </Button>
-          </motion.div>
+          <div className="flex items-center gap-2">
+            {headerExtra}
+            <motion.div whileTap={{ scale: 0.97 }} transition={{ type: 'spring', stiffness: 500, damping: 30 }}>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={toggle}
+                aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+              >
+                {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              </Button>
+            </motion.div>
+          </div>
         </header>
 
         <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">

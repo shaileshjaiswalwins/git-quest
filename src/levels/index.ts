@@ -1,6 +1,7 @@
 import { resetRepo, writeFile } from '../lib/git-engine'
 import { runGitCommand } from '../lib/git-commands'
 import type { Level, LevelContext } from './types'
+import { ADVANCED_LEVELS } from './advanced'
 
 async function readFile(ctx: LevelContext, path: string): Promise<string> {
   try {
@@ -218,4 +219,6 @@ export const LEVELS: Level[] = [
       return content.includes('5 (base)') && content.includes('3kg')
     },
   },
+
+  ...ADVANCED_LEVELS,
 ]

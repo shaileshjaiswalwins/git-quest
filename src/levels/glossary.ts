@@ -70,6 +70,36 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     plain: 'Moves your branch (and optionally the stage and working files) back to an earlier commit.',
     metaphor: 'Rewinding to an earlier save point',
   },
+  remote: {
+    term: 'remote',
+    plain: 'A named pointer to another copy of this repository, usually shared with others.',
+    metaphor: 'A shared copy of the timeline, elsewhere',
+  },
+  push: {
+    term: 'push',
+    plain: 'Sends your local commits up to a remote so it matches your history.',
+    metaphor: 'Sending your timeline to a shared copy',
+  },
+  pull: {
+    term: 'pull',
+    plain: 'Downloads a remote\'s new commits and merges them into your current branch, in one step.',
+    metaphor: 'Downloading and merging in a shared copy\'s changes',
+  },
+  fetch: {
+    term: 'fetch',
+    plain: 'Downloads a remote\'s new commits without touching your current branch — you decide what to do with them after.',
+    metaphor: 'Downloading a shared copy\'s changes without merging them yet',
+  },
+  clone: {
+    term: 'clone',
+    plain: 'Creates a full, independent local copy of a repository, history and all.',
+    metaphor: 'A full independent copy of the timeline',
+  },
+  reflog: {
+    term: 'reflog',
+    plain: 'A record of every place your branch pointer has stood recently, even ones no longer reachable from git log.',
+    metaphor: 'A hidden logbook of every place your position-pointer has ever stood',
+  },
 }
 
 export type GlossaryKey = keyof typeof GLOSSARY

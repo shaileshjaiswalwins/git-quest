@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
+import { Trophy } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { AppShell } from '@/components/AppShell'
 import { RepoGraph } from '@/components/RepoGraph'
 import { AutoGlossary } from '@/components/GlossaryTerm'
-import { runGitCommand } from '@/lib/git-commands'
+import { ConflictEditor } from '@/components/ConflictEditor'
+import { Onboarding, shouldShowOnboarding } from '@/components/Onboarding'
+import { CompletionSummary } from '@/components/CompletionSummary'
+import { SoundToggle } from '@/components/SoundToggle'
+import { runGitCommand, resolveConflictManually, getConflictInfo, type ConflictInfo } from '@/lib/git-commands'
 import { git, getFs, REPO_DIR } from '@/lib/git-engine'
+import { useSound } from '@/hooks/useSound'
 import {
   computeStars,
   loadCompletions,
@@ -37,9 +45,14 @@ function App() {
   const [commandCount, setCommandCount] = useState(0)
   const [refreshKey, setRefreshKey] = useState(0)
   const [scaffoldDismissed, setScaffoldDismissed] = useState(false)
+  const [conflicts, setConflicts] = useState<ConflictInfo[]>([])
+  const [showOnboarding, setShowOnboarding] = useState(() => shouldShowOnboarding())
+  const [showSummary, setShowSummary] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const sound = useSound()
 
   const level = LEVELS[levelIndex]
+  const isLastLevel = levelIndex === LEVELS.length - 1
 
   const levelSummaries = useMemo(
     () => LEVELS.map((l) => ({ id: l.id, title: l.title, chapter: l.chapter })),
@@ -52,6 +65,7 @@ function App() {
       setCommandCount(0)
       setScaffoldDismissed(false)
       setChapterJustCompleted(undefined)
+      setConflicts([])
       setLines([{ text: level.story, kind: 'output' }])
       await level.setup(ctx)
       setRefreshKey((k) => k + 1)
@@ -70,6 +84,10 @@ function App() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    // Web Audio requires a user-gesture to unlock; a returning user with sound
+    // already enabled from a prior session gets a fresh, still-locked AudioContext
+    // on reload, so re-unlock here rather than only from the mute toggle.
+    sound.initAudio()
     const command = input
     setInput('')
     if (!command.trim()) return
@@ -82,6 +100,9 @@ function App() {
     if (result.output) {
       setLines((prev) => [...prev, { text: result.output, kind: result.ok ? 'output' : 'error' }])
     }
+    setConflicts(result.conflicts && result.conflicts.length > 0 ? result.conflicts : getConflictInfo())
+    if (result.ok) sound.playSuccess()
+    else sound.playError()
 
     // Stagger the graph's "reward" redraw slightly behind the terminal's instant
     // text feedback so the two payoffs read as distinct beats, not one flash.
@@ -100,13 +121,11 @@ function App() {
           saveCompletions(next)
           return next
         })
-        setChapterJustCompleted(() => {
+        const chapterNowDone = (() => {
           const chapterLevels = LEVELS.filter((l) => l.chapter === level.chapter)
-          const allDone = chapterLevels.every(
-            (l) => l.id === level.id || completions[l.id],
-          )
-          return allDone ? level.chapter : undefined
-        })
+          return chapterLevels.every((l) => l.id === level.id || completions[l.id])
+        })()
+        setChapterJustCompleted(chapterNowDone ? level.chapter : undefined)
         if (level.milestone && !seenMilestones.includes(level.milestone)) {
           setSeenMilestones((prev) => {
             const next = [...prev, level.milestone!]
@@ -115,8 +134,30 @@ function App() {
           })
         }
         setLines((prev) => [...prev, { text: '✅ Level complete!', kind: 'output' }])
+        if (isLastLevel) {
+          sound.playChapterComplete()
+          setShowSummary(true)
+        } else if (chapterNowDone) {
+          sound.playChapterComplete()
+        } else {
+          sound.playLevelComplete()
+        }
       }
     }
+  }
+
+  function handleResolveConflict(path: string, resolution: 'ours' | 'theirs' | 'manual', manualText?: string) {
+    void (async () => {
+      const result =
+        resolution === 'manual'
+          ? await resolveConflictManually(path, manualText ?? '')
+          : await runGitCommand(`git checkout --${resolution} ${path}`)
+      if (result.output) {
+        setLines((prev) => [...prev, { text: result.output, kind: result.ok ? 'output' : 'error' }])
+      }
+      setConflicts(getConflictInfo())
+      setRefreshKey((k) => k + 1)
+    })()
   }
 
   function handleNextLevel() {
@@ -127,21 +168,30 @@ function App() {
     !!level.firstCommandSuggestion && !scaffoldDismissed && lines.length <= 1 && !levelWon
 
   return (
-    <AppShell
-      levels={levelSummaries}
-      currentLevelId={level.id}
-      completions={completions}
-      onSelectLevel={handleSelectLevel}
-      objective={{
-        title: level.title,
-        story: level.story,
-        hints: level.hints,
-        metaphorLabel: level.metaphorLabel,
-        success: levelWon,
-        stars: levelWon ? wonStars : undefined,
-        chapterJustCompleted,
-      }}
-    >
+    <>
+      <AppShell
+        levels={levelSummaries}
+        currentLevelId={level.id}
+        completions={completions}
+        onSelectLevel={handleSelectLevel}
+        headerExtra={
+          <>
+            <Button variant="outline" size="icon-sm" onClick={() => setShowSummary(true)} aria-label="View recap">
+              <Trophy className="size-4" />
+            </Button>
+            <SoundToggle />
+          </>
+        }
+        objective={{
+          title: level.title,
+          story: level.story,
+          hints: level.hints,
+          metaphorLabel: level.metaphorLabel,
+          success: levelWon,
+          stars: levelWon ? wonStars : undefined,
+          chapterJustCompleted,
+        }}
+      >
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="overflow-hidden">
           <CardHeader>
@@ -174,6 +224,12 @@ function App() {
                 </motion.div>
               ))}
             </div>
+
+            {conflicts.length > 0 && (
+              <div className="mt-3">
+                <ConflictEditor conflicts={conflicts} onResolve={handleResolveConflict} />
+              </div>
+            )}
 
             {showScaffold && (
               <motion.button
@@ -217,7 +273,21 @@ function App() {
 
         <RepoGraph refreshKey={refreshKey} />
       </div>
-    </AppShell>
+      </AppShell>
+
+      <Onboarding open={showOnboarding} onDismiss={() => setShowOnboarding(false)} />
+
+      <Dialog open={showSummary} onOpenChange={setShowSummary}>
+        <DialogContent className="max-w-lg">
+          <DialogTitle className="sr-only">Your git-quest recap</DialogTitle>
+          <CompletionSummary
+            completions={completions}
+            levels={levelSummaries}
+            onClose={() => setShowSummary(false)}
+          />
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 

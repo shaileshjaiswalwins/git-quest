@@ -41,11 +41,86 @@
 //   unknown commands / flags
 //     `git frobnicate`, `git commit` (no -m) -> friendly help text, no stack traces
 
-import { git, getFs, REPO_DIR, readWorkdirFile } from './git-engine'
+import { git, getFs, REPO_DIR, readWorkdirFile, writeFile } from './git-engine'
+import {
+  createRemote,
+  getRemoteFs,
+  hasRemote,
+  syncRefs,
+  copyObjects,
+  ensureDirPath,
+  CLONES_DIR,
+} from './git-remote'
 
-export type CommandResult = { output: string; ok: boolean }
+/** One conflicted file mid-merge: the two candidate resolutions plus what's
+ *  currently sitting in the workdir (conflict-marker text, right after isomorphic-git
+ *  writes it out on a failed merge). */
+export interface ConflictInfo {
+  path: string
+  ours: string
+  theirs: string
+  current: string
+}
+
+export type CommandResult = { output: string; ok: boolean; conflicts?: ConflictInfo[] }
 
 const author = { name: 'Player', email: 'player@git-quest.dev' }
+
+/** isomorphic-git has no native MERGE_HEAD — this sandbox's stand-in for "mid-conflict"
+ *  state, populated when `git merge` hits a real conflict and cleared as each path is
+ *  resolved (or the whole thing is abandoned by starting a fresh merge/reset). */
+interface MergeState {
+  theirsBranch: string
+  oursOid: string
+  theirsOid: string
+  conflictedPaths: Set<string>
+  blobs: Record<string, { ours: string; theirs: string }>
+}
+let mergeState: MergeState | null = null
+
+/** Registered `git remote add <alias> <url>` aliases -> the underlying shared
+ *  in-memory remote store key (the `<url>` token; never actually fetched). */
+const localRemotes = new Map<string, string>()
+
+/** isomorphic-git has no native reflog — this sandbox's lightweight stand-in,
+ *  a log of every place the current branch's ref has pointed. Populated at
+ *  every command that moves a branch tip (commit/reset/rebase/cherry-pick/merge). */
+interface ReflogEntry { oid: string; branch: string; message: string }
+let reflog: ReflogEntry[] = []
+
+async function recordReflog(fs: ReturnType<typeof getFs>, dir: string, message: string) {
+  try {
+    const branch = await git.currentBranch({ fs, dir })
+    if (!branch) return
+    const oid = await git.resolveRef({ fs, dir, ref: branch })
+    const last = reflog[reflog.length - 1]
+    if (last && last.oid === oid && last.branch === branch) return
+    reflog.push({ oid, branch, message: `${branch}: ${message}` })
+  } catch {
+    // nothing to record yet (e.g. no commits)
+  }
+}
+
+/** Exposed for level setup() functions that need a clean remotes slate. */
+export function resetLocalRemotes() {
+  localRemotes.clear()
+  mergeState = null
+  reflog = []
+}
+
+async function readBlobAt(
+  fs: ReturnType<typeof getFs>,
+  dir: string,
+  oid: string,
+  filepath: string,
+): Promise<string> {
+  try {
+    const { blob } = await git.readBlob({ fs, dir, oid, filepath })
+    return new TextDecoder().decode(blob)
+  } catch {
+    return ''
+  }
+}
 
 function parseArgs(input: string): string[] {
   // splits on whitespace, respecting simple "quoted strings"
@@ -119,6 +194,34 @@ async function resetIndexToCommit(fs: ReturnType<typeof getFs>, dir: string, tar
   }
 }
 
+/** For ConflictEditor's "edit manually" path: writes the player's hand-edited
+ *  resolution (raw marker text stripped or not — whatever they typed) to the
+ *  workdir, stages it, and clears that path's conflict state. Mirrors what
+ *  `checkout --ours/--theirs` + `add` do together for the two one-click paths. */
+export async function resolveConflictManually(path: string, text: string): Promise<CommandResult> {
+  if (!mergeState || !mergeState.blobs[path]) {
+    return { output: `'${path}' is not a conflicted path`, ok: false }
+  }
+  const fs = getFs()
+  await writeFile(path, text)
+  await git.add({ fs, dir: REPO_DIR, filepath: path })
+  mergeState.conflictedPaths.delete(path)
+  return { output: `Updated ${path} with your manual resolution.`, ok: true }
+}
+
+/** Current mid-merge conflict state, if any — for UI that wants to re-render
+ *  the ConflictEditor after a page refresh or unrelated command without
+ *  re-running `git merge`. */
+export function getConflictInfo(): ConflictInfo[] {
+  if (!mergeState) return []
+  return [...mergeState.conflictedPaths].map((path) => ({
+    path,
+    ours: mergeState!.blobs[path]?.ours ?? '',
+    theirs: mergeState!.blobs[path]?.theirs ?? '',
+    current: '',
+  }))
+}
+
 export async function runGitCommand(raw: string): Promise<CommandResult> {
   const trimmed = raw.trim()
   if (!trimmed) return { output: '', ok: true }
@@ -141,13 +244,22 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
           for (const [filepath, , worktreeStatus] of matrix) {
             if (worktreeStatus !== 0) await git.add({ fs, dir, filepath })
           }
+          if (mergeState) mergeState.conflictedPaths.clear()
         } else {
           await git.add({ fs, dir, filepath: target })
+          if (mergeState) mergeState.conflictedPaths.delete(target)
         }
         return { output: '', ok: true }
       }
 
       case 'commit': {
+        if (mergeState && mergeState.conflictedPaths.size > 0) {
+          const first = [...mergeState.conflictedPaths][0]
+          return {
+            output: `error: Committing is not possible because you have unmerged files.\nresolve ${first} first — see the conflict panel below`,
+            ok: false,
+          }
+        }
         const messageFlagIndex = rest.indexOf('-m')
         if (messageFlagIndex < 0 || !rest[messageFlagIndex + 1]) {
           return {
@@ -156,7 +268,14 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
           }
         }
         const message = rest[messageFlagIndex + 1]
-        const oid = await git.commit({ fs, dir, message, author })
+        // Finishing a conflicted merge produces a real two-parent merge commit.
+        const finishingMerge = mergeState !== null
+        const parents = finishingMerge && mergeState
+          ? [mergeState.oursOid, mergeState.theirsOid]
+          : undefined
+        const oid = await git.commit({ fs, dir, message, author, parent: parents })
+        if (finishingMerge) mergeState = null
+        await recordReflog(fs, dir, `commit${finishingMerge ? ' (merge)' : ''}: ${message}`)
         return { output: `[${await git.currentBranch({ fs, dir }) ?? 'HEAD'} ${oid.slice(0, 7)}] ${message}`, ok: true }
       }
 
@@ -174,6 +293,22 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
       }
 
       case 'checkout': {
+        // Mid-merge conflict resolution: `git checkout --ours|--theirs <path>`.
+        if (rest[0] === '--ours' || rest[0] === '--theirs') {
+          const side = rest[0] === '--ours' ? 'ours' : 'theirs'
+          const path = rest[1]
+          if (!path) {
+            return { output: `git checkout ${rest[0]} needs a path, e.g. git checkout ${rest[0]} sword.md`, ok: false }
+          }
+          if (!mergeState || !mergeState.blobs[path]) {
+            return { output: `git checkout: '${path}' is not a conflicted path`, ok: false }
+          }
+          const content = mergeState.blobs[path][side]
+          await writeFile(path, content)
+          await git.add({ fs, dir, filepath: path })
+          mergeState.conflictedPaths.delete(path)
+          return { output: `Updated ${path} with ${side === 'ours' ? 'your' : 'their'} version.`, ok: true }
+        }
         const isNew = rest[0] === '-b'
         const ref = isNew ? rest[1] : rest[0]
         if (!ref) {
@@ -185,11 +320,52 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
       }
 
       case 'merge': {
+        const theirsBranch = rest[0]
+        if (!theirsBranch) {
+          return { output: 'git merge needs a branch, e.g. git merge feature', ok: false }
+        }
         const ours = (await git.currentBranch({ fs, dir })) ?? 'HEAD'
-        const result = await git.merge({ fs, dir, ours, theirs: rest[0], author })
-        return {
-          output: result.alreadyMerged ? 'Already up to date.' : `Merge made by the 'ort' strategy.`,
-          ok: true,
+        let oursOid: string
+        let theirsOid: string
+        try {
+          oursOid = await git.resolveRef({ fs, dir, ref: ours })
+          theirsOid = await git.resolveRef({ fs, dir, ref: theirsBranch })
+        } catch {
+          return { output: `git merge: unknown branch '${theirsBranch}'`, ok: false }
+        }
+        try {
+          const result = await git.merge({ fs, dir, ours, theirs: theirsBranch, author, abortOnConflict: false })
+          if (!result.alreadyMerged) await recordReflog(fs, dir, `merge ${theirsBranch}`)
+          return {
+            output: result.alreadyMerged ? 'Already up to date.' : `Merge made by the 'ort' strategy.`,
+            ok: true,
+          }
+        } catch (err) {
+          if (err instanceof git.Errors.MergeConflictError) {
+            const filepaths = err.data.filepaths
+            const blobs: MergeState['blobs'] = {}
+            const conflicts: ConflictInfo[] = []
+            for (const p of filepaths) {
+              const oursContent = await readBlobAt(fs, dir, oursOid, p)
+              const theirsContent = await readBlobAt(fs, dir, theirsOid, p)
+              const current = (await readWorkdirFile(p)) ?? ''
+              blobs[p] = { ours: oursContent, theirs: theirsContent }
+              conflicts.push({ path: p, ours: oursContent, theirs: theirsContent, current })
+            }
+            mergeState = {
+              theirsBranch,
+              oursOid,
+              theirsOid,
+              conflictedPaths: new Set(filepaths),
+              blobs,
+            }
+            return {
+              output: `Auto-merging ${filepaths.join(', ')}\nCONFLICT (content): Merge conflict in ${filepaths.join(', ')}\nFix conflicts and then commit the result.`,
+              ok: false,
+              conflicts,
+            }
+          }
+          throw err
         }
       }
 
@@ -264,6 +440,7 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
           await resetIndexToCommit(fs, dir, targetOid)
         }
         // soft: leave index and workdir untouched
+        await recordReflog(fs, dir, `reset: moving to ${targetOid.slice(0, 7)}`)
         return { output: `HEAD is now at ${targetOid.slice(0, 7)}`, ok: true }
       }
 
@@ -314,6 +491,7 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
             }
           }
         }
+        await recordReflog(fs, dir, `rebase finished: ${current} onto ${targetBranch}`)
         return { output: `Successfully rebased and updated refs/heads/${current}.`, ok: true }
       }
 
@@ -354,7 +532,16 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
           return { output: `git cherry-pick: '${target}' is not a valid commit in this repo`, ok: false }
         }
         await git.cherryPick({ fs, dir, oid, committer: author })
+        await recordReflog(fs, dir, `cherry-pick: ${oid.slice(0, 7)}`)
         return { output: `[${(await git.currentBranch({ fs, dir })) ?? 'HEAD'} ${oid.slice(0, 7)}] cherry-picked`, ok: true }
+      }
+
+      case 'reflog': {
+        if (reflog.length === 0) return { output: '(no reflog entries yet)', ok: true }
+        const lines = [...reflog]
+          .reverse()
+          .map((e) => `${e.oid.slice(0, 7)} ${e.message}`)
+        return { output: lines.join('\n'), ok: true }
       }
 
       case 'tag': {
@@ -367,12 +554,137 @@ export async function runGitCommand(raw: string): Promise<CommandResult> {
       }
 
       case 'remote': {
-        return { output: '(no remotes in this sandbox)', ok: true }
+        const op = rest[0]
+        if (!op || op === '-v') {
+          if (localRemotes.size === 0) return { output: '(no remotes in this sandbox)', ok: true }
+          const lines: string[] = []
+          for (const [alias, url] of localRemotes) {
+            if (op === '-v') {
+              lines.push(`${alias}\t${url} (fetch)`, `${alias}\t${url} (push)`)
+            } else {
+              lines.push(alias)
+            }
+          }
+          return { output: lines.join('\n'), ok: true }
+        }
+        if (op === 'add') {
+          const [alias, url] = rest.slice(1)
+          if (!alias || !url) {
+            return { output: 'git remote add needs a name and a url, e.g. git remote add origin quest://origin', ok: false }
+          }
+          localRemotes.set(alias, url)
+          await createRemote(url)
+          return { output: '', ok: true }
+        }
+        if (op === 'remove' || op === 'rm') {
+          const alias = rest[1]
+          if (!alias || !localRemotes.has(alias)) {
+            return { output: `git remote remove: '${alias ?? ''}' does not appear to be a remote`, ok: false }
+          }
+          localRemotes.delete(alias)
+          return { output: '', ok: true }
+        }
+        return { output: `git remote: unknown subcommand '${op}' (try add, remove, or -v)`, ok: false }
+      }
+
+      case 'push': {
+        const alias = rest[0] ?? [...localRemotes.keys()][0]
+        const branch = rest[1] ?? (await git.currentBranch({ fs, dir })) ?? undefined
+        const url = alias ? localRemotes.get(alias) : undefined
+        if (!alias || !url) {
+          return { output: `git push: '${alias ?? ''}' does not appear to be a git repository (tip: git remote add origin <url> first)`, ok: false }
+        }
+        if (!branch) {
+          return { output: 'git push: no branch to push (detached HEAD)', ok: false }
+        }
+        let beforeOid: string | null = null
+        try {
+          const remoteBefore = getRemoteFs(url)
+          if (remoteBefore) beforeOid = await git.resolveRef({ fs, dir: remoteBefore.dir, ref: branch }).catch(() => null)
+        } catch {
+          beforeOid = null
+        }
+        const remoteDir = await createRemote(url)
+        await syncRefs(dir, remoteDir, [branch])
+        const afterOid = await git.resolveRef({ fs, dir, ref: branch })
+        return {
+          output: `To ${alias}\n   ${(beforeOid ?? '0000000').slice(0, 7)}..${afterOid.slice(0, 7)}  ${branch} -> ${branch}`,
+          ok: true,
+        }
+      }
+
+      case 'fetch': {
+        const alias = rest[0] ?? [...localRemotes.keys()][0]
+        const url = alias ? localRemotes.get(alias) : undefined
+        if (!alias || !url || !hasRemote(url)) {
+          return { output: `git fetch: '${alias ?? ''}' does not appear to be a git repository`, ok: false }
+        }
+        const remote = getRemoteFs(url)!
+        const branches = rest[1] ? [rest[1]] : await git.listBranches({ fs, dir: remote.dir })
+        const lines: string[] = [`From ${alias}`]
+        for (const branch of branches) {
+          let oid: string
+          try {
+            oid = await git.resolveRef({ fs, dir: remote.dir, ref: branch })
+          } catch {
+            continue
+          }
+          await copyObjects(remote.dir, dir, [oid])
+          await git.writeRef({ fs, dir, ref: `refs/remotes/${alias}/${branch}`, value: oid, force: true })
+          lines.push(`   * [new branch]      ${branch} -> ${alias}/${branch}`)
+        }
+        return { output: lines.join('\n'), ok: true }
+      }
+
+      case 'pull': {
+        const alias = rest[0] ?? [...localRemotes.keys()][0]
+        const branch = rest[1] ?? (await git.currentBranch({ fs, dir })) ?? undefined
+        const url = alias ? localRemotes.get(alias) : undefined
+        if (!alias || !url || !branch) {
+          return { output: `git pull: '${alias ?? ''}' does not appear to be a git repository`, ok: false }
+        }
+        const fetchResult = await runGitCommand(`git fetch ${alias} ${branch}`)
+        if (!fetchResult.ok) return fetchResult
+        const trackingRef = `refs/remotes/${alias}/${branch}`
+        let theirOid: string
+        try {
+          theirOid = await git.resolveRef({ fs, dir, ref: trackingRef })
+        } catch {
+          return { output: `git pull: couldn't find ${branch} on ${alias}`, ok: false }
+        }
+        const mergeResult = await runGitCommand(`git merge ${trackingRef}`)
+        return { ...mergeResult, output: `${fetchResult.output}\n${mergeResult.output}`.trim() || `Updated to ${theirOid.slice(0, 7)}` }
+      }
+
+      case 'clone': {
+        const alias = rest[0]
+        const dirName = rest[1]
+        if (!alias || !dirName) {
+          return { output: 'git clone needs a remote and a destination, e.g. git clone origin my-copy', ok: false }
+        }
+        const url = localRemotes.get(alias) ?? (hasRemote(alias) ? alias : undefined)
+        if (!url) {
+          return { output: `git clone: '${alias}' does not appear to be a remote repository`, ok: false }
+        }
+        const remote = getRemoteFs(url)
+        if (!remote) {
+          return { output: `git clone: '${alias}' does not appear to be a remote repository`, ok: false }
+        }
+        const newDir = `${CLONES_DIR}/${dirName}`
+        await ensureDirPath(fs, newDir)
+        await git.init({ fs, dir: newDir, defaultBranch: 'main' })
+        const branches = await git.listBranches({ fs, dir: remote.dir })
+        await syncRefs(remote.dir, newDir, branches)
+        const defaultBranch = (await git.currentBranch({ fs, dir: remote.dir })) ?? branches[0]
+        if (defaultBranch) {
+          await git.checkout({ fs, dir: newDir, ref: defaultBranch, force: true })
+        }
+        return { output: `Cloning into '${dirName}'...\ndone.`, ok: true }
       }
 
       default:
         return {
-          output: `git: '${sub ?? ''}' is not a command this sandbox supports.\nTry one of: add, commit, branch, checkout, merge, log, status, diff, reset, rebase, stash, cherry-pick, tag, remote`,
+          output: `git: '${sub ?? ''}' is not a command this sandbox supports.\nTry one of: add, commit, branch, checkout, merge, log, status, diff, reset, rebase, stash, cherry-pick, tag, remote, push, fetch, pull, clone, reflog`,
           ok: false,
         }
     }
